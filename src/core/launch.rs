@@ -30,7 +30,14 @@ struct LaunchLocalizations;
 const INSTANCE_MUTEX: &str = "Local\\EdenExplorer.SingleInstance.v1";
 const WINDOW_TITLE: &str = "EdenExplorer";
 const COPYDATA_ID: usize = 0x4544_454e;
-static FORWARDED_PATHS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+const REVEAL_ID: usize = 0x4544_534c;
+
+pub enum ShellRequest {
+    Open(PathBuf),
+    Reveal(PathBuf),
+}
+
+static FORWARDED_PATHS: Mutex<Vec<ShellRequest>> = Mutex::new(Vec::new());
 const LANGUAGE_MAP: &[(u16, &str)] = &[
     // English
     (0x0409, "en-US"),
@@ -64,6 +71,7 @@ pub struct InstanceGuard {
 pub struct LaunchOptions {
     pub paths: Vec<PathBuf>,
     pub new_window: bool,
+    pub selection: Option<PathBuf>,
 }
 
 #[derive(Debug)]
@@ -187,10 +195,23 @@ where
     let mut options = LaunchOptions::default();
     let mut after_double_dash = false;
 
-    for raw in args.into_iter().skip(1) {
+    let mut args = args.into_iter().skip(1);
+    while let Some(raw) = args.next() {
         let arg = raw.into();
         if !after_double_dash && arg == "--" {
             after_double_dash = true;
+        } else if !after_double_dash && arg == "--select" {
+            let item: String = args
+                .next()
+                .ok_or_else(|| LaunchError::UnknownOption(arg.clone()))?
+                .into();
+            if item.is_empty() || options.selection.is_some() {
+                return Err(LaunchError::UnknownOption(arg));
+            }
+            let item = PathBuf::from(item);
+            let item =
+                std::path::absolute(&item).map_err(|_| LaunchError::InvalidDirectory(item))?;
+            options.selection = Some(item);
         } else if !after_double_dash && arg == "--new-window" {
             options.new_window = true;
         } else if !after_double_dash && arg.starts_with('-') {
@@ -200,10 +221,20 @@ where
         }
     }
 
+    if options.selection.is_some() && !options.paths.is_empty() {
+        return Err(LaunchError::UnknownOption("--select".into()));
+    }
     Ok(options)
 }
 
 pub fn existing_directories(options: &LaunchOptions) -> Result<Vec<PathBuf>, LaunchError> {
+    if let Some(item) = &options.selection {
+        let parent = item
+            .parent()
+            .filter(|p| p.is_dir())
+            .ok_or_else(|| LaunchError::InvalidDirectory(item.clone()))?;
+        return Ok(vec![parent.to_path_buf()]);
+    }
     let mut paths = Vec::with_capacity(options.paths.len());
 
     for path in &options.paths {
@@ -217,13 +248,19 @@ pub fn existing_directories(options: &LaunchOptions) -> Result<Vec<PathBuf>, Lau
     Ok(paths)
 }
 
-pub fn acquire_or_forward(paths: &[PathBuf]) -> Result<Option<InstanceGuard>, LaunchError> {
+pub fn acquire_or_forward(
+    paths: &[PathBuf],
+    selection: Option<&PathBuf>,
+) -> Result<Option<InstanceGuard>, LaunchError> {
     let name = wide(INSTANCE_MUTEX);
     let handle = unsafe { CreateMutexW(None, true, PCWSTR(name.as_ptr())) }
         .map_err(|e| LaunchError::MutexCreate(e.to_string()))?;
 
     if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
-        let result = forward_paths(paths);
+        let result = match selection {
+            Some(path) => forward_paths(std::slice::from_ref(path), REVEAL_ID),
+            None => forward_paths(paths, COPYDATA_ID),
+        };
         unsafe {
             let _ = CloseHandle(handle);
         }
@@ -236,7 +273,11 @@ pub fn acquire_or_forward(paths: &[PathBuf]) -> Result<Option<InstanceGuard>, La
 pub fn receive_copydata(lparam: LPARAM) -> bool {
     let data = unsafe { (lparam.0 as *const COPYDATASTRUCT).as_ref() };
     let Some(data) = data else { return false };
-    if data.dwData != COPYDATA_ID || data.cbData == 0 || data.lpData.is_null() {
+    if !matches!(data.dwData, COPYDATA_ID | REVEAL_ID)
+        || data.cbData == 0
+        || data.cbData % 2 != 0
+        || data.lpData.is_null()
+    {
         return false;
     }
 
@@ -247,7 +288,15 @@ pub fn receive_copydata(lparam: LPARAM) -> bool {
         .take_while(|part| !part.is_empty())
         .map(String::from_utf16_lossy)
         .map(PathBuf::from)
-        .filter(|path| is_virtual_path(path) || path.is_dir())
+        .filter_map(|path| {
+            if data.dwData == REVEAL_ID {
+                path.is_absolute().then_some(ShellRequest::Reveal(path))
+            } else if is_virtual_path(&path) || path.is_dir() {
+                Some(ShellRequest::Open(path))
+            } else {
+                None
+            }
+        })
         .collect::<Vec<_>>();
     if let Ok(mut pending) = FORWARDED_PATHS.lock() {
         pending.extend(paths);
@@ -255,7 +304,7 @@ pub fn receive_copydata(lparam: LPARAM) -> bool {
     true
 }
 
-pub fn take_forwarded_paths() -> Vec<PathBuf> {
+pub fn take_forwarded_paths() -> Vec<ShellRequest> {
     FORWARDED_PATHS
         .lock()
         .map(|mut paths| std::mem::take(&mut *paths))
@@ -309,7 +358,7 @@ fn load_locale(bundle: &mut FluentBundle<FluentResource>, locale: &str) {
     }
 }
 
-fn forward_paths(paths: &[PathBuf]) -> Result<(), LaunchError> {
+fn forward_paths(paths: &[PathBuf], message: usize) -> Result<(), LaunchError> {
     let mut payload: Vec<u16> = Vec::new();
     for path in paths {
         payload.extend(path.as_os_str().encode_wide());
@@ -331,7 +380,7 @@ fn forward_paths(paths: &[PathBuf]) -> Result<(), LaunchError> {
     }
 
     let data = COPYDATASTRUCT {
-        dwData: COPYDATA_ID,
+        dwData: message,
         cbData: (payload.len() * size_of::<u16>()) as u32,
         lpData: payload.as_ptr() as *mut c_void,
     };
@@ -388,7 +437,7 @@ pub fn is_virtual_path(path: &Path) -> bool {
 }
 
 #[cfg(not(windows))]
-pub fn take_forwarded_paths() -> Vec<PathBuf> {
+pub fn take_forwarded_paths() -> Vec<ShellRequest> {
     Vec::new()
 }
 

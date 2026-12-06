@@ -4,7 +4,7 @@ use crate::core::indexer::{
     load_app_settings, load_favorites, load_tags, load_theme_settings,
     load_window_position_on_start, load_window_was_maximized_on_start,
 };
-use crate::core::launch::take_forwarded_paths;
+use crate::core::launch::{ShellRequest, take_forwarded_paths};
 use crate::core::utils::tabs::update_tab_infos_cache;
 use crate::gui::dragdrop::{DragDropBackend, DropTargets};
 use crate::gui::theme::{
@@ -340,12 +340,23 @@ impl Default for MainWindow {
 }
 
 impl MainWindow {
-    pub fn new_with_paths(paths: Vec<PathBuf>) -> Self {
+    pub fn new_with_paths(paths: Vec<PathBuf>, selection: Option<PathBuf>) -> Self {
         let mut app = Self::default();
         if !paths.is_empty() {
             app.open_startup_paths(&paths);
+            if let Some(path) = selection {
+                app.select_after_load(path);
+            }
         }
         app
+    }
+
+    fn select_after_load(&mut self, path: PathBuf) {
+        self.focused_split = SplitSide::Primary;
+        self.active_tab_mut()
+            .primary_view
+            .explorer_state
+            .pending_selection_paths = Some(vec![path]);
     }
 
     pub fn mark_tab_infos_dirty(&mut self) {
@@ -368,10 +379,17 @@ impl eframe::App for MainWindow {
 
         {
             let forwarded_paths = take_forwarded_paths();
-            for path in &forwarded_paths {
-                self.open_new_tab(path.clone());
-            }
-            if !forwarded_paths.is_empty() {
+            for request in forwarded_paths {
+                match request {
+                    ShellRequest::Open(path) => self.open_new_tab(path),
+                    ShellRequest::Reveal(item) => {
+                        let Some(parent) = item.parent() else {
+                            continue;
+                        };
+                        self.open_new_tab(parent.to_path_buf());
+                        self.select_after_load(item);
+                    }
+                }
                 self.load_path();
             }
         }

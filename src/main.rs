@@ -34,10 +34,11 @@ fn main() -> eframe::Result<()> {
         }
     };
 
+    let selection = launch_options.selection.clone();
     let _instance_guard = if launch_options.new_window || launch_paths.is_empty() {
         None
     } else {
-        match acquire_or_forward(&launch_paths) {
+        match acquire_or_forward(&launch_paths, selection.as_ref()) {
             Ok(Some(guard)) => Some(guard),
             Ok(None) => return Ok(()),
             Err(error) => {
@@ -110,7 +111,10 @@ fn main() -> eframe::Result<()> {
             egui_extras::install_image_loaders(&cc.egui_ctx);
             set_egui_ctx(&cc.egui_ctx);
 
-            Ok(Box::new(MainWindow::new_with_paths(launch_paths.clone())))
+            Ok(Box::new(MainWindow::new_with_paths(
+                launch_paths.clone(),
+                selection.clone(),
+            )))
         }),
     )
 }
