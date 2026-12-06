@@ -18,6 +18,19 @@ fn parses_multiple_paths_and_new_window() {
 }
 
 #[test]
+fn reveal_preserves_the_item_and_opens_its_parent() {
+    let path = std::env::current_exe().unwrap();
+    let options = parse_args(["EdenExplorer.exe", "--select", path.to_str().unwrap()]).unwrap();
+    assert_eq!(options.selection.as_ref(), Some(&path));
+    assert_eq!(
+        existing_directories(&options).unwrap(),
+        vec![path.parent().unwrap().to_path_buf()]
+    );
+    assert!(parse_args(["eden", "--select"]).is_err());
+    assert!(parse_args(["eden", "folder", "--select", "item"]).is_err());
+}
+
+#[test]
 fn allows_dash_prefixed_paths_after_double_dash() {
     let options = parse_args(["EdenExplorer.exe", "--", "-folder"]).unwrap();
     assert_eq!(options.paths, vec![PathBuf::from("-folder")]);

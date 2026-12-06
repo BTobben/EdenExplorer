@@ -105,6 +105,10 @@
   <img src="featureslist.png" width="1536" />
 </p>
 
+## WinRust integration
+
+The combined WinRust build opens folders in EdenExplorer and uses `EdenExplorer.exe --select "C:\path\to\item"` for Show in folder. This opens the parent and selects the item, including when a folder window is already running. WinRust owns the desktop, taskbar, Start menu and shell recovery. EdenExplorer can also run independently.
+
 ## 🗺️ Roadmap
 
 ### 🚀 Upcoming Beta Features
